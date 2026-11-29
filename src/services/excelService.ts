@@ -313,53 +313,30 @@ export async function importTransactionsToDb(parsedRows: ParsedImportRow[]): Pro
 
   await db.transactions.bulkAdd(newTransactions);
 
-  // Sync ke cloud secara otomatis agar tidak dihapus oleh syncAll()
-  import('./supabaseClient').then(async ({ isSupabaseConfigured }) => {
-    if (isSupabaseConfigured) {
-      import('./authService').then(async ({ authService }) => {
-        const user = await authService.getCurrentUser();
-        if (user?.id) {
-          try {
-            const { safeUpsert } = await import('./syncService');
+  // Sync ke cloud secara otomatis agar tidak terhapus oleh syncAll()
+  if (typeof window !== 'undefined') {
+    import('./supabaseClient').then(async ({ isSupabaseConfigured }) => {
+      if (isSupabaseConfigured) {
+        import('./authService').then(async ({ authService }) => {
+          const user = await authService.getCurrentUser();
+          if (user?.id) {
+            try {
+              const { syncService } = await import('./syncService');
 
-            // Upload kategori baru terlebih dahulu
-            if (newCategories.length > 0) {
-              const catPayload = newCategories.map(c => ({
-                id: c.id,
-                user_id: user.id,
-                name: c.name,
-                icon: c.icon,
-                color: c.color,
-                type: getCategoryType(c),
-                budget_limit: 0,
-                is_default: false,
-                created_at: c.createdAt,
-              }));
-              await safeUpsert('categories', catPayload);
+              if (newCategories.length > 0) {
+                await syncService.pushCategories(newCategories, user.id);
+              }
+              if (newTransactions.length > 0) {
+                await syncService.pushTransactions(newTransactions, user.id);
+              }
+            } catch (e) {
+              console.warn('Gagal mengunggah data hasil import:', e);
             }
-
-            // Upload transaksi baru
-            if (newTransactions.length > 0) {
-              const txPayload = newTransactions.map(tx => ({
-                id: tx.id,
-                user_id: user.id,
-                amount: tx.amount,
-                date: tx.date,
-                category_id: tx.categoryId,
-                type: getTransactionType(tx),
-                notes: tx.notes || null,
-                payment_method: tx.paymentMethod || null,
-                created_at: tx.createdAt,
-              }));
-              await safeUpsert('transactions', txPayload);
-            }
-          } catch (e) {
-            console.warn('Gagal mengunggah data hasil import:', e);
           }
-        }
-      });
-    }
-  });
+        });
+      }
+    });
+  }
 
   return newTransactions.length;
 }

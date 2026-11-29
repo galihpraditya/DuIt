@@ -30,6 +30,11 @@ export function mapCloudCategoryToLocal(
       ? 'income'
       : 'expense';
 
+  const parsedOrder =
+    cc.order_index !== null && cc.order_index !== undefined && Number.isFinite(Number(cc.order_index))
+      ? Math.trunc(Number(cc.order_index))
+      : undefined;
+
   return {
     id: cc.id,
     name: cc.name || 'Kategori',
@@ -38,7 +43,7 @@ export function mapCloudCategoryToLocal(
     type: explicitType ?? fallbackType,
     budgetLimit: isLegacyDummy ? undefined : rawLimit,
     isDefault: Boolean(cc.is_default),
-    order: typeof cc.order_index === 'number' ? cc.order_index : (localExisting?.order ?? 0),
+    order: parsedOrder ?? localExisting?.order ?? 0,
     createdAt: cc.created_at || new Date().toISOString(),
   };
 }
@@ -101,7 +106,7 @@ export function mapLocalCategoryToCloudPayload(cat: Category, userId: string) {
     type: getCategoryType(cat),
     budget_limit: cat.budgetLimit || 0,
     is_default: Boolean(cat.isDefault),
-    order_index: typeof cat.order === 'number' ? cat.order : 0,
+    order_index: typeof cat.order === 'number' && Number.isFinite(cat.order) ? Math.trunc(cat.order) : 0,
     created_at: cat.createdAt || new Date().toISOString(),
   };
 }

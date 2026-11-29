@@ -55,7 +55,19 @@ function getDeletedCategoryIdsLocal(): Set<string> {
   }
 }
 
-export async function initializeDefaultData() {
+let initDatabasePromise: Promise<void> | null = null;
+
+export function initializeDefaultData(): Promise<void> {
+  if (!initDatabasePromise) {
+    initDatabasePromise = runInitializeDefaultData().catch((err) => {
+      initDatabasePromise = null;
+      throw err;
+    });
+  }
+  return initDatabasePromise;
+}
+
+async function runInitializeDefaultData(): Promise<void> {
   // Initialize default base categories if empty
   const categoryCount = await db.categories.count();
   if (categoryCount === 0) {
