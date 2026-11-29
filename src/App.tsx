@@ -242,22 +242,33 @@ export function App() {
 
   // Initialize Default Data on first launch & sync auth state
   useEffect(() => {
-    initializeDefaultData();
-    authService.getCurrentUser().then((user) => {
+    let active = true;
+
+    (async () => {
+      await initializeDefaultData();
+      const user = await authService.getCurrentUser();
+      if (!active) return;
       setCurrentUser(user);
       if (user?.id) {
-        syncService.syncAll(user.id);
+        const res = await syncService.syncAll(user.id);
+        if (!res.success && active) {
+          showToast(res.error || t.cloudSyncFailed, 'error');
+        }
       }
-    });
+    })();
 
     const unsubscribe = authService.onAuthStateChange((user) => {
       setCurrentUser(user);
       if (user?.id) {
-        syncService.syncAll(user.id);
+        void syncService.syncAll(user.id);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Feedback hasil redirect link verifikasi email (?code=... / ?error_code=...)
@@ -283,10 +294,14 @@ export function App() {
     if (!currentUser?.id) return;
 
     const userId = currentUser.id;
+    let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    // 1. Supabase Realtime channel subscription (instant update across web & mobile)
+    // 1. Supabase Realtime channel subscription (debounced to coalesce multi-row edits)
     const unsubscribeRealtime = syncService.subscribeToRealtime(userId, () => {
-      syncService.syncAll(userId);
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
+      realtimeDebounceTimer = setTimeout(() => {
+        void syncService.syncAll(userId);
+      }, 250);
     });
 
     // 2. Mobile App Resume listener (when returning from background on Android/iOS)
@@ -294,7 +309,7 @@ export function App() {
     if (Capacitor.isNativePlatform()) {
       appStateHandle = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
-          syncService.syncAll(userId);
+          void syncService.syncAll(userId);
         }
       });
     }
@@ -302,17 +317,18 @@ export function App() {
     // 3. Web Window Focus & Visibility Change listener
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        syncService.syncAll(userId);
+        void syncService.syncAll(userId);
       }
     };
     const handleWindowFocus = () => {
-      syncService.syncAll(userId);
+      void syncService.syncAll(userId);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleWindowFocus);
 
     return () => {
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
       unsubscribeRealtime();
       if (appStateHandle) {
         appStateHandle.then((h: any) => h.remove());
@@ -392,9 +408,16 @@ export function App() {
       await db.transaction('rw', db.categories, async () => {
         await db.categories.bulkPut(reordered);
       });
+      if (currentUser?.id) {
+        const res = await syncService.pushCategories(reordered, currentUser.id);
+        if (!res.success) {
+          showToast(res.error || t.cloudSyncFailed, 'error');
+          return;
+        }
+      }
       showToast(t.categoryOrderUpdated, 'success');
     },
-    [showToast, t.categoryOrderUpdated]
+    [currentUser?.id, showToast, t.categoryOrderUpdated, t.cloudSyncFailed]
   );
 
   // DEXIE QUERY: Ambil seluruh data transaksi (all-time) untuk Kategori & Pengaturan
@@ -596,7 +619,12 @@ export function App() {
       });
       if (currentUser?.id) {
         const updated = await db.transactions.get(id);
-        if (updated) syncService.pushTransaction(updated, currentUser.id);
+        if (updated) {
+          const res = await syncService.pushTransaction(updated, currentUser.id);
+          if (!res.success) {
+            showToast(res.error || t.cloudSyncFailed, 'error');
+          }
+        }
       }
       showToast(
         language === 'id'
@@ -616,7 +644,10 @@ export function App() {
       };
       await db.transactions.add(newTransaction);
       if (currentUser?.id) {
-        syncService.pushTransaction(newTransaction, currentUser.id);
+        const res = await syncService.pushTransaction(newTransaction, currentUser.id);
+        if (!res.success) {
+          showToast(res.error || t.cloudSyncFailed, 'error');
+        }
       }
       showToast(
         language === 'id'
@@ -637,8 +668,9 @@ export function App() {
 
     await db.transactions.bulkAdd(newTransactions);
     if (currentUser?.id) {
-      for (const tx of newTransactions) {
-        syncService.pushTransaction(tx, currentUser.id);
+      const res = await syncService.pushTransactions(newTransactions, currentUser.id);
+      if (!res.success) {
+        showToast(res.error || t.cloudSyncFailed, 'error');
       }
     }
 
@@ -654,7 +686,12 @@ export function App() {
   const handleDeleteTransaction = async (id: string) => {
     await db.transactions.delete(id);
     if (currentUser?.id) {
-      syncService.deleteTransaction(id, currentUser.id);
+      const res = await syncService.deleteTransaction(id, currentUser.id);
+      if (!res.success) {
+        showToast(res.error || t.cloudSyncFailed, 'error');
+      }
+    } else {
+      syncService.deleteTransaction(id, '');
     }
     showToast(language === 'id' ? 'Transaksi berhasil dihapus.' : 'Transaction deleted.', 'info');
   };
@@ -665,7 +702,12 @@ export function App() {
       await db.categories.update(id, { ...data });
       if (currentUser?.id) {
         const updated = await db.categories.get(id);
-        if (updated) syncService.pushCategory(updated, currentUser.id);
+        if (updated) {
+          const res = await syncService.pushCategory(updated, currentUser.id);
+          if (!res.success) {
+            showToast(res.error || t.cloudSyncFailed, 'error');
+          }
+        }
       }
       showToast(
         language === 'id' ? `Kategori "${data.name}" berhasil diperbarui!` : `Category "${data.name}" updated!`,
@@ -680,7 +722,10 @@ export function App() {
       };
       await db.categories.add(newCat);
       if (currentUser?.id) {
-        syncService.pushCategory(newCat, currentUser.id);
+        const res = await syncService.pushCategory(newCat, currentUser.id);
+        if (!res.success) {
+          showToast(res.error || t.cloudSyncFailed, 'error');
+        }
       }
       showToast(
         language === 'id' ? `Kategori "${data.name}" berhasil dibuat!` : `Category "${data.name}" created!`,
@@ -758,15 +803,18 @@ export function App() {
         await syncService.pushCategory(createdAnchor, currentUser.id);
       }
       const updatedTxs = await db.transactions.where('id').anyOf(relatedTxs.map((t) => t.id)).toArray();
-      for (const tx of updatedTxs) {
-        await syncService.pushTransaction(tx, currentUser.id);
+      if (updatedTxs.length > 0) {
+        await syncService.pushTransactions(updatedTxs, currentUser.id);
       }
       const updatedRecurring = await db.recurringExpenses.where('id').anyOf(relatedRecurring.map((r) => r.id)).toArray();
       for (const rec of updatedRecurring) {
         await syncService.pushRecurringExpense(rec, currentUser.id);
       }
       await syncService.deleteBudgetByCategory(id, currentUser.id);
-      await syncService.deleteCategory(id, currentUser.id);
+      const delRes = await syncService.deleteCategory(id, currentUser.id);
+      if (!delRes.success) {
+        showToast(delRes.error || t.cloudSyncFailed, 'error');
+      }
     } else {
       syncService.markCategoryDeleted(id);
     }
@@ -787,7 +835,10 @@ export function App() {
     if (currentUser?.id) {
       const updated = await db.categories.get(categoryId);
       if (updated) {
-        syncService.pushCategory(updated, currentUser.id);
+        const res = await syncService.pushCategory(updated, currentUser.id);
+        if (!res.success) {
+          showToast(res.error || t.cloudSyncFailed, 'error');
+        }
       }
     }
     showToast(
@@ -849,8 +900,11 @@ export function App() {
 
         if (currentUser?.id) {
           const updatedTxs = await db.transactions.where('id').anyOf(transactionIds).toArray();
-          for (const tx of updatedTxs) {
-            await syncService.pushTransaction(tx, currentUser.id);
+          if (updatedTxs.length > 0) {
+            const res = await syncService.pushTransactions(updatedTxs, currentUser.id);
+            if (!res.success) {
+              showToast(res.error || t.cloudSyncFailed, 'error');
+            }
           }
         }
 
@@ -869,7 +923,7 @@ export function App() {
         throw err;
       }
     },
-    [categories, currentUser?.id, language, showToast, t.batchMoveSuccess]
+    [categories, currentUser?.id, language, showToast, t.batchMoveSuccess, t.cloudSyncFailed]
   );
 
   // Quick Preset Add Handler
@@ -1197,8 +1251,9 @@ export function App() {
                 currentUser={currentUser}
                 onOpenAuth={() => navigate('/auth')}
                 onLogout={async () => {
+                  const logoutUserId = currentUser?.id;
                   await authService.logout();
-                  await syncService.resetLocalDataToDefaults();
+                  await syncService.resetLocalDataToDefaults(logoutUserId);
                   setCurrentUser(null);
                   showToast(language === 'id' ? 'Anda telah keluar dari akun.' : 'You have been signed out.', 'info');
                 }}

@@ -1,6 +1,6 @@
 import { db } from '../db/database';
 import { format } from 'date-fns';
-import { getCategoryType, getTransactionType } from '../utils/transactionHelpers';
+import { mapLocalCategoryToCloudPayload, mapLocalTransactionToCloudPayload } from './syncMappers';
 
 export async function exportDatabaseBackup() {
   const categories = await db.categories.toArray();
@@ -59,7 +59,8 @@ export async function importDatabaseBackup(file: File): Promise<{ success: boole
               const user = await authService.getCurrentUser();
               if (user?.id) {
                 try {
-                  const { safeUpsert } = await import('./syncService');
+                  const { safeUpsert, clearDeletedCategories } = await import('./syncService');
+                  clearDeletedCategories();
 
                   // Hapus data lama di cloud
                   await supabase.from('transactions').delete().eq('user_id', user.id);
@@ -67,34 +68,17 @@ export async function importDatabaseBackup(file: File): Promise<{ success: boole
                   await supabase.from('budgets').delete().eq('user_id', user.id);
                   await supabase.from('recurring_expenses').delete().eq('user_id', user.id);
 
-                  // Upload ulang seluruh data backup
+                  // Upload ulang seluruh data backup menggunakan mapper standar
                   if (data.categories?.length) {
-                    const payload = data.categories.map((c: any) => ({
-                      id: c.id,
-                      user_id: user.id,
-                      name: c.name,
-                      icon: c.icon,
-                      color: c.color,
-                      type: getCategoryType(c),
-                      budget_limit: c.budgetLimit || 0,
-                      is_default: c.isDefault || false,
-                      created_at: c.createdAt,
-                    }));
+                    const payload = data.categories.map((c: any) =>
+                      mapLocalCategoryToCloudPayload(c, user.id)
+                    );
                     await safeUpsert('categories', payload);
                   }
                   if (data.transactions?.length) {
-                    const payload = data.transactions.map((tx: any) => ({
-                      id: tx.id,
-                      user_id: user.id,
-                      amount: tx.amount,
-                      date: tx.date,
-                      category_id: tx.categoryId,
-                      type: getTransactionType(tx),
-                      notes: tx.notes || null,
-                      payment_method: tx.paymentMethod || null,
-                      tags: tx.tags || null,
-                      created_at: tx.createdAt,
-                    }));
+                    const payload = data.transactions.map((tx: any) =>
+                      mapLocalTransactionToCloudPayload(tx, user.id, tx.categoryId)
+                    );
                     await safeUpsert('transactions', payload);
                   }
                   if (data.budgets?.length) {
